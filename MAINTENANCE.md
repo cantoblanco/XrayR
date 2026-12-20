@@ -1,4 +1,4 @@
-# 0.10.0-rc.1 — migration and rollback
+# 0.10.0 — migration and rollback
 
 - Go 1.27.5, Xray-core [v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) pinned to 676eaf66f8f0. Check the actual module revision with `XrayR version`.
 - Targets **NewV2board / UniProxy v1**, not the v2node API. Send a panel origin over HTTPS. Keep existing protected configuration; the shipped template is deliberately incomplete. Do not copy real keys into Git or error reports.

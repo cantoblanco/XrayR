@@ -1,8 +1,8 @@
 package panel
 
 import (
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/service/controller"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/service/controller"
 )
 
 type Config struct {

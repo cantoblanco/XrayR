@@ -16,12 +16,12 @@ import (
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/features/stats"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/api/newV2board"
-	"github.com/cantoblanco/wyx2685-XrayR/app/mydispatcher"
-	"github.com/cantoblanco/wyx2685-XrayR/common/limiter"
-	"github.com/cantoblanco/wyx2685-XrayR/common/mylego"
-	"github.com/cantoblanco/wyx2685-XrayR/common/serverstatus"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/api/newV2board"
+	"github.com/cantoblanco/XrayR/app/mydispatcher"
+	"github.com/cantoblanco/XrayR/common/limiter"
+	"github.com/cantoblanco/XrayR/common/mylego"
+	"github.com/cantoblanco/XrayR/common/serverstatus"
 )
 
 type LimitInfo struct {

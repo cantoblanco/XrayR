@@ -2,13 +2,13 @@
 
 [![](https://img.shields.io/badge/TgChat-@XrayR讨论-blue.svg)](https://t.me/XrayR_project)
 [![](https://img.shields.io/badge/Channel-@XrayR通知-blue.svg)](https://t.me/XrayR_channel)
-![](https://img.shields.io/github/stars/cantoblanco/wyx2685-XrayR)
-![](https://img.shields.io/github/forks/cantoblanco/wyx2685-XrayR)
-![](https://github.com/cantoblanco/wyx2685-XrayR/actions/workflows/release.yml/badge.svg)
-![](https://github.com/cantoblanco/wyx2685-XrayR/actions/workflows/docker.yml/badge.svg)
-[![Github All Releases](https://img.shields.io/github/downloads/cantoblanco/wyx2685-XrayR/total.svg)]()
+![](https://img.shields.io/github/stars/cantoblanco/XrayR)
+![](https://img.shields.io/github/forks/cantoblanco/XrayR)
+![](https://github.com/cantoblanco/XrayR/actions/workflows/release.yml/badge.svg)
+![](https://github.com/cantoblanco/XrayR/actions/workflows/verify.yml/badge.svg)
+[![Github All Releases](https://img.shields.io/github/downloads/cantoblanco/XrayR/total.svg)]()
 
-[Iranian(farsi) README](https://github.com/cantoblanco/wyx2685-XrayR/blob/master/README_Fa.md), [Vietnamese(vi) README](https://github.com/cantoblanco/wyx2685-XrayR/blob/master/README-vi.md), [English(en) README](https://github.com/cantoblanco/wyx2685-XrayR/blob/master/README-en.md)
+[Iranian(farsi) README](https://github.com/cantoblanco/XrayR/blob/master/README_Fa.md), [Vietnamese(vi) README](https://github.com/cantoblanco/XrayR/blob/master/README-vi.md), [English(en) README](https://github.com/cantoblanco/XrayR/blob/master/README-en.md)
 
 A Xray backend framework that can easily support many panels.
 
@@ -71,7 +71,7 @@ This project is just my personal learning and development and maintenance. I do 
 ### 1-Click installation
 
 ```
-wget -N https://raw.githubusercontent.com/cantoblanco/wyx2685-XrayR-release/master/install.sh && bash install.sh
+# https://github.com/cantoblanco/XrayR-release#readme
 ```
 
 
@@ -92,7 +92,7 @@ wget -N https://raw.githubusercontent.com/cantoblanco/wyx2685-XrayR-release/mast
 
 ## Licence
 
-[Mozilla Public License Version 2.0](https://github.com/cantoblanco/wyx2685-XrayR/blob/master/LICENSE)
+[Mozilla Public License Version 2.0](https://github.com/cantoblanco/XrayR/blob/master/LICENSE)
 
 ## Telgram
 
@@ -102,6 +102,6 @@ wget -N https://raw.githubusercontent.com/cantoblanco/wyx2685-XrayR-release/mast
 
 ## Stargazers over time
 
-[![Stargazers over time](https://starchart.cc/cantoblanco/wyx2685-XrayR.svg)](https://starchart.cc/cantoblanco/wyx2685-XrayR)
+[![Stargazers over time](https://starchart.cc/cantoblanco/XrayR.svg)](https://starchart.cc/cantoblanco/XrayR)
 
 

@@ -1,6 +1,6 @@
 package panel
 
-import "github.com/cantoblanco/wyx2685-XrayR/service/controller"
+import "github.com/cantoblanco/XrayR/service/controller"
 
 func getDefaultLogConfig() *LogConfig {
 	return &LogConfig{

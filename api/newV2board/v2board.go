@@ -20,7 +20,7 @@ import (
 	"github.com/go-resty/resty/v2"
 	log "github.com/sirupsen/logrus"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
+	"github.com/cantoblanco/XrayR/api"
 )
 
 const uniProxy = "/api/v1/server/UniProxy/"

@@ -2,8 +2,11 @@ name: Build and Release
 
 on:
   workflow_dispatch:
-  release:
-    types: [ published ]
+    inputs:
+      publish:
+        type: boolean
+        default: false
+        description: Upload to an existing release at the selected tag
 
 permissions:
   contents: read
@@ -144,7 +147,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: build
-    if: github.event_name == 'release'
+    if: inputs.publish && startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -168,7 +171,7 @@ jobs:
       - name: Publish only complete builds
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           test -s XrayR-linux-64.zip && test -s XrayR-linux-arm64-v8a.zip

@@ -1,7 +1,7 @@
 package controller
 
 import (
-	"github.com/cantoblanco/wyx2685-XrayR/api"
+	"github.com/cantoblanco/XrayR/api"
 	"github.com/xtls/xray-core/app/stats"
 	"testing"
 )

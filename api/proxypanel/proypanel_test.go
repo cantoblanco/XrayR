@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/api/proxypanel"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/api/proxypanel"
 )
 
 func CreateClient() api.API {

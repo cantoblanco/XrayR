@@ -13,11 +13,11 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/api/sspanel"
-	_ "github.com/cantoblanco/wyx2685-XrayR/cmd/distro/all"
-	"github.com/cantoblanco/wyx2685-XrayR/common/mylego"
-	. "github.com/cantoblanco/wyx2685-XrayR/service/controller"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/api/sspanel"
+	_ "github.com/cantoblanco/XrayR/cmd/distro/all"
+	"github.com/cantoblanco/XrayR/common/mylego"
+	. "github.com/cantoblanco/XrayR/service/controller"
 )
 
 func TestController(t *testing.T) {

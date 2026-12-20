@@ -6,10 +6,10 @@ import (
 	"os"
 	"sync"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api/bunpanel"
-	"github.com/cantoblanco/wyx2685-XrayR/api/gov2panel"
-	"github.com/cantoblanco/wyx2685-XrayR/api/newV2board"
-	"github.com/cantoblanco/wyx2685-XrayR/app/mydispatcher"
+	"github.com/cantoblanco/XrayR/api/bunpanel"
+	"github.com/cantoblanco/XrayR/api/gov2panel"
+	"github.com/cantoblanco/XrayR/api/newV2board"
+	"github.com/cantoblanco/XrayR/app/mydispatcher"
 
 	"dario.cat/mergo"
 	"github.com/r3labs/diff/v2"
@@ -19,14 +19,14 @@ import (
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/api/pmpanel"
-	"github.com/cantoblanco/wyx2685-XrayR/api/proxypanel"
-	"github.com/cantoblanco/wyx2685-XrayR/api/sspanel"
-	"github.com/cantoblanco/wyx2685-XrayR/api/v2raysocks"
-	_ "github.com/cantoblanco/wyx2685-XrayR/cmd/distro/all"
-	"github.com/cantoblanco/wyx2685-XrayR/service"
-	"github.com/cantoblanco/wyx2685-XrayR/service/controller"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/api/pmpanel"
+	"github.com/cantoblanco/XrayR/api/proxypanel"
+	"github.com/cantoblanco/XrayR/api/sspanel"
+	"github.com/cantoblanco/XrayR/api/v2raysocks"
+	_ "github.com/cantoblanco/XrayR/cmd/distro/all"
+	"github.com/cantoblanco/XrayR/service"
+	"github.com/cantoblanco/XrayR/service/controller"
 )
 
 // Panel Structure

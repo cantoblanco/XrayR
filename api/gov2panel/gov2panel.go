@@ -20,7 +20,7 @@ import (
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/infra/conf"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
+	"github.com/cantoblanco/XrayR/api"
 )
 
 // APIClient create an api client to the panel.

@@ -5,8 +5,8 @@ package v2raysocks_test
 import (
 	"testing"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/api/v2raysocks"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/api/v2raysocks"
 )
 
 func CreateClient() api.API {

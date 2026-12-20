@@ -11,8 +11,8 @@ import (
 	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/proxy"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/common/limiter"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/common/limiter"
 )
 
 func (c *Controller) removeInbound(tag string) error {

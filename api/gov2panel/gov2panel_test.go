@@ -5,8 +5,8 @@ package gov2panel_test
 import (
 	"testing"
 
-	"github.com/cantoblanco/wyx2685-XrayR/api"
-	"github.com/cantoblanco/wyx2685-XrayR/api/gov2panel"
+	"github.com/cantoblanco/XrayR/api"
+	"github.com/cantoblanco/XrayR/api/gov2panel"
 )
 
 func CreateClient() api.API {

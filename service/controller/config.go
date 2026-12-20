@@ -1,8 +1,8 @@
 package controller
 
 import (
-	"github.com/cantoblanco/wyx2685-XrayR/common/limiter"
-	"github.com/cantoblanco/wyx2685-XrayR/common/mylego"
+	"github.com/cantoblanco/XrayR/common/limiter"
+	"github.com/cantoblanco/XrayR/common/mylego"
 )
 
 type Config struct {

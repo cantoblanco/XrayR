@@ -3,7 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"github.com/cantoblanco/wyx2685-XrayR/panel"
+	"github.com/cantoblanco/XrayR/panel"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"net/url"

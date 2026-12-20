@@ -2,7 +2,7 @@ package main
 
 import (
 	log "github.com/sirupsen/logrus"
-	"github.com/cantoblanco/wyx2685-XrayR/cmd"
+	"github.com/cantoblanco/XrayR/cmd"
 )
 
 func main() {

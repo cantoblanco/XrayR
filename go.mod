@@ -1,4 +1,4 @@
-module github.com/cantoblanco/wyx2685-XrayR
+module github.com/cantoblanco/XrayR
 
 go 1.27.0
 
