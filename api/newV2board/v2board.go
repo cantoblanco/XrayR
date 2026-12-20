@@ -5,24 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
-	log "github.com/sirupsen/logrus"
-
-	"github.com/bitly/go-simplejson"
 	"github.com/go-resty/resty/v2"
-	"github.com/xtls/xray-core/common/net"
-	"github.com/xtls/xray-core/infra/conf"
+	log "github.com/sirupsen/logrus"
 
 	"github.com/cantoblanco/wyx2685-XrayR/api"
 )
 
-// APIClient create an api client to the panel.
+const uniProxy = "/api/v1/server/UniProxy/"
+
 type APIClient struct {
 	client        *resty.Client
 	APIHost       string
@@ -34,503 +36,313 @@ type APIClient struct {
 	SpeedLimit    float64
 	DeviceLimit   int
 	LocalRuleList []api.DetectRule
-	resp          atomic.Value
-	eTags         map[string]string
+	debug         atomic.Bool
+	nodeMu        sync.Mutex
+	nodeTag       string
+	routes        []route
+	userMu        sync.Mutex
+	userTag       string
 	AliveMap      *AliveMap
 }
 
-// New create an api instance
-func New(apiConfig *api.Config) *APIClient {
-	client := resty.New()
-	client.SetRetryCount(3)
-	if apiConfig.Timeout > 0 {
-		client.SetTimeout(time.Duration(apiConfig.Timeout) * time.Second)
-	} else {
-		client.SetTimeout(5 * time.Second)
+// Resty's retry logger includes the request URL (and hence the token).
+// Log only endpoint names and status codes in request instead.
+type silentLogger struct{}
+
+func (silentLogger) Errorf(string, ...any) {}
+func (silentLogger) Warnf(string, ...any)  {}
+func (silentLogger) Debugf(string, ...any) {}
+
+func New(cfg *api.Config) *APIClient {
+	nodeType := strings.TrimSpace(cfg.NodeType)
+	switch strings.ToLower(nodeType) {
+	case "v2ray":
+		nodeType = "V2ray"
+	case "vless":
+		nodeType = "Vless"
+	case "vmess":
+		nodeType = "Vmess"
+	case "trojan":
+		nodeType = "Trojan"
+	case "shadowsocks":
+		nodeType = "Shadowsocks"
 	}
-	client.OnError(func(req *resty.Request, err error) {
-		if v, ok := err.(*resty.ResponseError); ok {
-			// v.Response contains the last response from the server
-			// v.Err contains the original error
-			log.Print(v.Err)
+	vless := nodeType == "Vless" || (nodeType == "V2ray" && cfg.EnableVless)
+	wireType := strings.ToLower(nodeType)
+	if nodeType == "V2ray" {
+		wireType = "vmess"
+		if vless {
+			wireType = "vless"
 		}
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 5
+	}
+	client := resty.New().
+		SetLogger(silentLogger{}).
+		SetTimeout(time.Duration(timeout)*time.Second).
+		SetBaseURL(cfg.APIHost).
+		SetHeader("Accept", "application/json").
+		SetHeader("X-Response-Format", "json").
+		SetQueryParams(map[string]string{
+			"node_id":   strconv.Itoa(cfg.NodeID),
+			"node_type": wireType,
+			"token":     cfg.Key,
+		})
+	// Neither redirect credentials/POST bodies nor replay a potentially
+	// accepted traffic delta after a lost response. Keep read retries.
+	client.GetClient().CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	client.SetRetryCount(3).AddRetryCondition(func(r *resty.Response, err error) bool {
+		return err != nil && r != nil && r.Request != nil && r.Request.Method == http.MethodGet
 	})
-	client.SetBaseURL(apiConfig.APIHost)
-
-	// Create Key for each requests
-	nodeType_for_requests := func() string {
-		if apiConfig.NodeType == "V2ray" && apiConfig.EnableVless {
-			return "vless"
-		} else {
-			return apiConfig.NodeType
-		}
-	}()
-
-	client.SetQueryParams(map[string]string{
-		"node_id":   strconv.Itoa(apiConfig.NodeID),
-		"node_type": strings.ToLower(nodeType_for_requests),
-		"token":     apiConfig.Key,
-	})
-	// Read local rule list
-	localRuleList := readLocalRuleList(apiConfig.RuleListPath)
-	apiClient := &APIClient{
+	return &APIClient{
 		client:        client,
-		NodeID:        apiConfig.NodeID,
-		Key:           apiConfig.Key,
-		APIHost:       apiConfig.APIHost,
-		NodeType:      apiConfig.NodeType,
-		EnableVless:   apiConfig.EnableVless,
-		VlessFlow:     apiConfig.VlessFlow,
-		SpeedLimit:    apiConfig.SpeedLimit,
-		DeviceLimit:   apiConfig.DeviceLimit,
-		LocalRuleList: localRuleList,
-		eTags:         make(map[string]string),
-		AliveMap:      &AliveMap{},
+		NodeID:        cfg.NodeID,
+		Key:           cfg.Key,
+		APIHost:       cfg.APIHost,
+		NodeType:      nodeType,
+		EnableVless:   vless,
+		VlessFlow:     cfg.VlessFlow,
+		SpeedLimit:    cfg.SpeedLimit,
+		DeviceLimit:   cfg.DeviceLimit,
+		LocalRuleList: readLocalRuleList(cfg.RuleListPath),
+		AliveMap:      &AliveMap{Alive: make(map[int]int)},
 	}
-	return apiClient
 }
 
-// readLocalRuleList reads the local rule list file
-func readLocalRuleList(path string) (LocalRuleList []api.DetectRule) {
-	LocalRuleList = make([]api.DetectRule, 0)
-
-	if path != "" {
-		// open the file
-		file, err := os.Open(path)
-		// handle errors while opening
-		if err != nil {
-			log.Printf("Error when opening file: %s", err)
-			return LocalRuleList
-		}
-		defer file.Close()
-		fileScanner := bufio.NewScanner(file)
-
-		// read line by line
-		for fileScanner.Scan() {
-			LocalRuleList = append(LocalRuleList, api.DetectRule{
-				ID:      -1,
-				Pattern: regexp.MustCompile(fileScanner.Text()),
-			})
-		}
-		// handle first encountered error while reading
-		if err := fileScanner.Err(); err != nil {
-			log.Fatalf("Error while reading file: %s", err)
-			return
-		}
-	}
-
-	return LocalRuleList
-}
-
-// Describe return a description of the client
-func (c *APIClient) Describe() api.ClientInfo {
-	return api.ClientInfo{APIHost: c.APIHost, NodeID: c.NodeID, Key: c.Key, NodeType: c.NodeType}
-}
-
-// Debug set the client debug for client
-func (c *APIClient) Debug() {
-	c.client.SetDebug(true)
-}
-
-func (c *APIClient) assembleURL(path string) string {
-	return c.APIHost + path
-}
-
-func (c *APIClient) parseResponse(res *resty.Response, path string, err error) (*simplejson.Json, error) {
-	if err != nil {
-		return nil, fmt.Errorf("request %s failed: %v", c.assembleURL(path), err)
-	}
-
-	if res.StatusCode() > 399 {
-		return nil, fmt.Errorf("request %s failed: %s, %v", c.assembleURL(path), res.String(), err)
-	}
-
-	rtn, err := simplejson.NewJson(res.Body())
-	if err != nil {
-		return nil, fmt.Errorf("ret %s invalid", res.String())
-	}
-
-	return rtn, nil
-}
-
-// GetNodeInfo will pull NodeInfo Config from panel
-func (c *APIClient) GetNodeInfo() (nodeInfo *api.NodeInfo, err error) {
-	server := new(serverConfig)
-	path := "/api/v1/server/UniProxy/config"
-
-	res, err := c.client.R().
-		SetHeader("If-None-Match", c.eTags["node"]).
-		ForceContentType("application/json").
-		Get(path)
-
-	// Etag identifier for a specific version of a resource. StatusCode = 304 means no changed
-	if res.StatusCode() == 304 {
-		return nil, errors.New(api.NodeNotModified)
-	}
-	// update etag
-	if res.Header().Get("Etag") != "" && res.Header().Get("Etag") != c.eTags["node"] {
-		c.eTags["node"] = res.Header().Get("Etag")
-	}
-
-	nodeInfoResp, err := c.parseResponse(res, path, err)
-	if err != nil {
-		return nil, err
-	}
-	b, _ := nodeInfoResp.Encode()
-	json.Unmarshal(b, server)
-
-	if server.ServerPort == 0 {
-		return nil, errors.New("server port must > 0")
-	}
-
-	c.resp.Store(server)
-
-	switch c.NodeType {
-	case "V2ray", "Vmess", "Vless":
-		nodeInfo, err = c.parseV2rayNodeResponse(server)
-	case "Trojan":
-		nodeInfo, err = c.parseTrojanNodeResponse(server)
-	case "Shadowsocks":
-		nodeInfo, err = c.parseSSNodeResponse(server)
-	default:
-		return nil, fmt.Errorf("unsupported node type: %s", c.NodeType)
-	}
-
-	if err != nil {
-		return nil, fmt.Errorf("parse node info failed: %s, \nError: %v", res.String(), err)
-	}
-
-	return nodeInfo, nil
-}
-
-// GetUserList will pull user form panel
-func (c *APIClient) GetUserList() (UserList *[]api.UserInfo, err error) {
-	var users []*user
-	path := "/api/v1/server/UniProxy/user"
-
-	switch c.NodeType {
-	case "V2ray", "Trojan", "Shadowsocks", "Vmess", "Vless":
-		break
-	default:
-		return nil, fmt.Errorf("unsupported node type: %s", c.NodeType)
-	}
-
-	res, err := c.client.R().
-		SetHeader("If-None-Match", c.eTags["users"]).
-		ForceContentType("application/json").
-		Get(path)
-
-	_, _ = c.GetUserAlive()
-
-	// Etag identifier for a specific version of a resource. StatusCode = 304 means no changed
-	if res.StatusCode() == 304 {
-		return nil, errors.New(api.UserNotModified)
-	}
-	// update etag
-	if res.Header().Get("Etag") != "" && res.Header().Get("Etag") != c.eTags["users"] {
-		c.eTags["users"] = res.Header().Get("Etag")
-	}
-
-	usersResp, err := c.parseResponse(res, path, err)
-	if err != nil {
-		return nil, err
-	}
-	b, _ := usersResp.Get("users").Encode()
-	json.Unmarshal(b, &users)
-	if len(users) == 0 {
-		return nil, errors.New("users is null")
-	}
-
-	var deviceLimit int = 0
-	var userList []api.UserInfo
-	for _, user := range users {
-		u := api.UserInfo{
-			UID:  user.Id,
-			UUID: user.Uuid,
-		}
-		// Support 1.7.1 speed limit
-		if c.SpeedLimit > 0 {
-			u.SpeedLimit = uint64(c.SpeedLimit * 1000000 / 8)
-		} else {
-			u.SpeedLimit = uint64(user.SpeedLimit * 1000000 / 8)
-		}
-		//Prefer local config
-		if c.DeviceLimit > 0 {
-			deviceLimit = c.DeviceLimit
-		} else {
-			deviceLimit = user.DeviceLimit
-		}
-
-		u.DeviceLimit = deviceLimit
-		u.Email = u.UUID + "@v2board.user"
-		if c.NodeType == "Shadowsocks" {
-			u.Passwd = u.UUID
-		}
-
-		userList = append(userList, u)
-	}
-
-	return &userList, nil
-}
-
-// GetUserAlive will fetch the alive_ip count for users
-func (c *APIClient) GetUserAlive() (map[int]int, error) {
-	const path = "/api/v1/server/UniProxy/alivelist"
-	r, err := c.client.R().
-		ForceContentType("application/json").
-		Get(path)
-	if err != nil || r.StatusCode() > 399 {
-		c.AliveMap.Alive = make(map[int]int)
-		return nil, nil
-	}
-
-	if r != nil {
-		defer r.RawResponse.Body.Close()
-	} else {
-		return nil, fmt.Errorf("received nil response")
-	}
-	c.AliveMap = &AliveMap{}
-	if err := json.Unmarshal(r.Body(), c.AliveMap); err != nil {
-		return nil, fmt.Errorf("unmarshal user alive list error: %s", err)
-	}
-
-	return c.AliveMap.Alive, nil
-}
-
-// ReportUserTraffic reports the user traffic
-func (c *APIClient) ReportUserTraffic(userTraffic *[]api.UserTraffic) error {
-	path := "/api/v1/server/UniProxy/push"
-
-	// json structure: {uid1: [u, d], uid2: [u, d], uid1: [u, d], uid3: [u, d]}
-	data := make(map[int][]int64, len(*userTraffic))
-	for _, traffic := range *userTraffic {
-		data[traffic.UID] = []int64{traffic.Upload, traffic.Download}
-	}
-
-	res, err := c.client.R().SetBody(data).ForceContentType("application/json").Post(path)
-	_, err = c.parseResponse(res, path, err)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-// GetNodeRule implements the API interface
-func (c *APIClient) GetNodeRule() (*[]api.DetectRule, error) {
-	routes := c.resp.Load().(*serverConfig).Routes
-
-	ruleList := c.LocalRuleList
-
-	for i := range routes {
-		if routes[i].Action == "block" {
-			ruleList = append(ruleList, api.DetectRule{
-				ID:      i,
-				Pattern: regexp.MustCompile(strings.Join(routes[i].Match, "|")),
-			})
-		}
-	}
-
-	return &ruleList, nil
-}
-
-// ReportNodeStatus implements the API interface
-func (c *APIClient) ReportNodeStatus(nodeStatus *api.NodeStatus) (err error) {
-	return nil
-}
-
-// ReportNodeOnlineUsers implements the API interface
-func (c *APIClient) ReportNodeOnlineUsers(onlineUserList *[]api.OnlineUser) error {
-	data := make(map[int][]string)
-	for _, onlineuser := range *onlineUserList {
-		// json structure: { UID1:["ip1","ip2"],UID2:["ip3","ip4"] }
-		data[onlineuser.UID] = append(data[onlineuser.UID], onlineuser.IP)
-	}
-
-	path := "/api/v1/server/UniProxy/alive"
-	res, err := c.client.R().SetBody(data).ForceContentType("application/json").Post(path)
-	_, err = c.parseResponse(res, path, err)
-	// 闈㈡澘鏃犲搴旀帴鍙ｆ椂鍏堜笉鎶ラ敊
-	if err != nil {
+func readLocalRuleList(path string) []api.DetectRule {
+	if path == "" {
 		return nil
 	}
+	file, err := os.Open(path)
+	if err != nil {
+		log.Warn("UniProxy: cannot open local rule file")
+		return nil
+	}
+	defer file.Close()
 
+	var rules []api.DetectRule
+	scanner := bufio.NewScanner(file)
+	for line := 1; scanner.Scan(); line++ {
+		if strings.TrimSpace(scanner.Text()) == "" {
+			continue
+		}
+		pattern, err := regexp.Compile(scanner.Text())
+		if err != nil {
+			log.Warnf("UniProxy: invalid local rule at line %d", line)
+			continue
+		}
+		rules = append(rules, api.DetectRule{ID: -1, Pattern: pattern})
+	}
+	if scanner.Err() != nil {
+		log.Warn("UniProxy: cannot read local rule file")
+	}
+	return rules
+}
+
+// Describe is used to populate controller logs, not to authenticate.
+func (c *APIClient) Describe() api.ClientInfo {
+	info := api.ClientInfo{NodeID: c.NodeID, NodeType: c.NodeType}
+	if u, err := url.Parse(c.APIHost); err == nil && u.Host != "" {
+		info.APIHost = u.Scheme + "://" + u.Host
+	}
+	return info
+}
+
+func (c *APIClient) Debug() {
+	c.debug.Store(true)
+}
+
+// request never propagates raw URLs, transport errors or response bodies.
+// A nil body is a GET; all reports are JSON POSTs.
+func (c *APIClient) request(endpoint, tag, notModified string, body, dst any) (string, error) {
+	switch c.NodeType {
+	case "V2ray", "Trojan", "Shadowsocks", "Vmess", "Vless":
+	default:
+		return "", errors.New("unsupported node type")
+	}
+	req := c.client.R()
+	method := http.MethodGet
+	if body != nil {
+		method = http.MethodPost
+		req.SetBody(body)
+	} else if tag != "" {
+		req.SetHeader("If-None-Match", tag)
+	}
+	res, err := req.Execute(method, uniProxy+endpoint)
+	if err != nil || res == nil || res.RawResponse == nil {
+		return "", fmt.Errorf("UniProxy %s: transport error", endpoint)
+	}
+	status := res.StatusCode()
+	if c.debug.Load() {
+		log.Printf("UniProxy %s %s: HTTP %d", method, endpoint, status)
+	}
+	if status == http.StatusNotModified && tag != "" && notModified != "" {
+		return "", errors.New(notModified)
+	}
+	if status < 200 || status >= 300 {
+		return "", fmt.Errorf("UniProxy %s: HTTP %d", endpoint, status)
+	}
+	if json.Unmarshal(res.Body(), dst) != nil {
+		return "", fmt.Errorf("UniProxy %s: invalid JSON response", endpoint)
+	}
+	return res.Header().Get("ETag"), nil
+}
+
+func (c *APIClient) get(endpoint, tag, notModified string, dst any) (string, error) {
+	return c.request(endpoint, tag, notModified, nil, dst)
+}
+
+func (c *APIClient) report(endpoint string, body any) error {
+	var ack struct {
+		Data  bool            `json:"data"`
+		Error json.RawMessage `json:"error"`
+	}
+	if _, err := c.request(endpoint, "", "", body, &ack); err != nil {
+		return err
+	}
+	if !ack.Data || (ack.Error != nil && string(ack.Error) != "null") {
+		return fmt.Errorf("UniProxy %s: missing positive acknowledgement", endpoint)
+	}
 	return nil
 }
 
-// ReportIllegal implements the API interface
-func (c *APIClient) ReportIllegal(detectResultList *[]api.DetectResult) error {
+func (c *APIClient) GetUserList() (*[]api.UserInfo, error) {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+
+	users, err := c.fetchUsers()
+	if err != nil && err.Error() != api.UserNotModified {
+		// The controller applies a new node only after this step succeeds.
+		// Force a full config fetch next time so a 304 cannot hide that update.
+		c.nodeMu.Lock()
+		c.nodeTag = ""
+		c.nodeMu.Unlock()
+		return nil, err
+	}
+	// The online counts have a different lifetime from the user ETag.
+	// An alivelist failure must not block password changes or revocations.
+	if aliveErr := c.refreshAlive(); aliveErr != nil {
+		log.Warn(aliveErr)
+	}
+	return users, err
+}
+
+func (c *APIClient) fetchUsers() (*[]api.UserInfo, error) {
+	var response struct {
+		Users []user `json:"users"`
+	}
+	tag, err := c.get("user", c.userTag, api.UserNotModified, &response)
+	if err != nil {
+		return nil, err
+	}
+	// [] revokes all current users; null or a missing key is a bad response.
+	if response.Users == nil {
+		return nil, errors.New("UniProxy user: missing users array")
+	}
+	users := make([]api.UserInfo, 0, len(response.Users))
+	ids := make(map[int]bool, len(response.Users))
+	uuids := make(map[string]bool, len(response.Users))
+	for i, user := range response.Users {
+		id := int(user.Id)
+		uuid := strings.TrimSpace(user.Uuid)
+		if id <= 0 || uuid == "" || ids[id] || uuids[uuid] || user.SpeedLimit < 0 || user.DeviceLimit < 0 {
+			return nil, fmt.Errorf("UniProxy user: invalid or duplicate user at index %d", i)
+		}
+		ids[id], uuids[uuid] = true, true
+
+		speed := float64(user.SpeedLimit)
+		if c.SpeedLimit > 0 {
+			speed = c.SpeedLimit
+		}
+		bytesPerSecond := speed * 1_000_000 / 8
+		if bytesPerSecond >= math.MaxUint64 {
+			return nil, fmt.Errorf("UniProxy user: speed limit overflow at index %d", i)
+		}
+		u := api.UserInfo{
+			UID:  id,
+			UUID: uuid,
+			// Xray exposes the email in access logs. Do not use the UUID.
+			Email:       strconv.Itoa(id) + "@v2board.user",
+			SpeedLimit:  uint64(bytesPerSecond),
+			DeviceLimit: int(user.DeviceLimit),
+		}
+		if c.DeviceLimit > 0 {
+			u.DeviceLimit = c.DeviceLimit
+		}
+		if c.NodeType == "Shadowsocks" {
+			u.Passwd = uuid
+		}
+		users = append(users, u)
+	}
+	c.userTag = tag
+	return &users, nil
+}
+
+func (c *APIClient) GetUserAlive() (map[int]int, error) {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	if err := c.refreshAlive(); err != nil {
+		return nil, err
+	}
+	return maps.Clone(c.AliveMap.Alive), nil
+}
+
+// refreshAlive publishes immutable snapshots; caller holds userMu.
+func (c *APIClient) refreshAlive() error {
+	var result struct {
+		Alive map[int]*panelInt `json:"alive"`
+	}
+	if _, err := c.get("alivelist", "", "", &result); err != nil {
+		return err
+	}
+	if result.Alive == nil {
+		return errors.New("UniProxy alivelist: missing alive map")
+	}
+	alive := make(map[int]int, len(result.Alive))
+	for id, count := range result.Alive {
+		if id <= 0 || count == nil || *count < 0 {
+			return errors.New("UniProxy alivelist: invalid count")
+		}
+		alive[id] = int(*count)
+	}
+	c.AliveMap.Alive = alive
 	return nil
 }
 
-// parseTrojanNodeResponse parse the response for the given nodeInfo format
-func (c *APIClient) parseTrojanNodeResponse(s *serverConfig) (*api.NodeInfo, error) {
-	var (
-		host   string
-		header json.RawMessage
-	)
-	transportProtocol := func() string {
-		if s.Network == "" {
-			return "tcp"
-		} else {
-			return s.Network
-		}
-	}()
-	switch transportProtocol {
-	case "ws":
-		if s.NetworkSettings.Headers != nil {
-			if httpHeader, err := s.NetworkSettings.Headers.MarshalJSON(); err != nil {
-				return nil, err
-			} else {
-				b, _ := simplejson.NewJson(httpHeader)
-				host = b.Get("Host").MustString()
-			}
-		}
-	case "tcp":
-		if s.NetworkSettings.Header != nil {
-			if httpHeader, err := s.NetworkSettings.Header.MarshalJSON(); err != nil {
-				return nil, err
-			} else {
-				header = httpHeader
-			}
-		}
+func (c *APIClient) ReportUserTraffic(traffic *[]api.UserTraffic) error {
+	if traffic == nil {
+		return errors.New("UniProxy push: nil traffic")
 	}
-	// Create GeneralNodeInfo
-	nodeInfo := &api.NodeInfo{
-		NodeType:          c.NodeType,
-		NodeID:            c.NodeID,
-		Port:              uint32(s.ServerPort),
-		TransportProtocol: transportProtocol,
-		Path:              s.NetworkSettings.Path,
-		EnableTLS:         true,
-		Host:              host,
-		Header:            header,
-		ServiceName:       s.NetworkSettings.ServiceName,
-		NameServerConfig:  s.parseDNSConfig(),
+	data := make(map[int][2]int64, len(*traffic))
+	for _, t := range *traffic {
+		totals := data[t.UID]
+		if t.UID <= 0 || t.Upload < 0 || t.Download < 0 ||
+			totals[0] > math.MaxInt64-t.Upload || totals[1] > math.MaxInt64-t.Download {
+			return errors.New("UniProxy push: invalid traffic")
+		}
+		data[t.UID] = [2]int64{totals[0] + t.Upload, totals[1] + t.Download}
 	}
-	return nodeInfo, nil
+	return c.report("push", data)
 }
 
-// parseSSNodeResponse parse the response for the given nodeInfo format
-func (c *APIClient) parseSSNodeResponse(s *serverConfig) (*api.NodeInfo, error) {
-	var header json.RawMessage
-
-	if s.Obfs == "http" {
-		path := "/"
-		if p := s.ObfsSettings.Path; p != "" {
-			if strings.HasPrefix(p, "/") {
-				path = p
-			} else {
-				path += p
-			}
-		}
-		h := simplejson.New()
-		h.Set("type", "http")
-		h.SetPath([]string{"request", "path"}, path)
-		header, _ = h.Encode()
+func (c *APIClient) ReportNodeOnlineUsers(online *[]api.OnlineUser) error {
+	if online == nil {
+		return errors.New("UniProxy alive: nil online users")
 	}
-	// Create GeneralNodeInfo
-	return &api.NodeInfo{
-		NodeType:          c.NodeType,
-		NodeID:            c.NodeID,
-		Port:              uint32(s.ServerPort),
-		TransportProtocol: "tcp",
-		CypherMethod:      s.Cipher,
-		ServerKey:         s.ServerKey, // shadowsocks2022 share key
-		NameServerConfig:  s.parseDNSConfig(),
-		Header:            header,
-	}, nil
+	data := make(map[int][]string)
+	for _, u := range *online {
+		if u.UID <= 0 || strings.TrimSpace(u.IP) == "" {
+			return errors.New("UniProxy alive: invalid online user")
+		}
+		data[u.UID] = append(data[u.UID], u.IP)
+	}
+	return c.report("alive", data)
 }
 
-// parseV2rayNodeResponse parse the response for the given nodeInfo format
-func (c *APIClient) parseV2rayNodeResponse(s *serverConfig) (*api.NodeInfo, error) {
-	var (
-		host          string
-		header        json.RawMessage
-		enableTLS     bool
-		enableREALITY bool
-		dest          string
-	)
-	if s.TlsSettings.Dest != "" {
-		dest = s.TlsSettings.Dest
-	} else {
-		dest = s.TlsSettings.Sni
-	}
-	realityconfig := api.REALITYConfig{
-		Dest:             dest + ":" + s.TlsSettings.ServerPort,
-		ProxyProtocolVer: s.TlsSettings.Xver,
-		ServerNames:      []string{s.TlsSettings.Sni},
-		PrivateKey:       s.TlsSettings.PrivateKey,
-		ShortIds:         []string{s.TlsSettings.ShortId},
-	}
-	switch s.Network {
-	case "ws":
-		if s.NetworkSettings.Headers != nil {
-			if httpHeader, err := s.NetworkSettings.Headers.MarshalJSON(); err != nil {
-				return nil, err
-			} else {
-				b, _ := simplejson.NewJson(httpHeader)
-				host = b.Get("Host").MustString()
-			}
-		}
-	case "tcp":
-		if s.NetworkSettings.Header != nil {
-			if httpHeader, err := s.NetworkSettings.Header.MarshalJSON(); err != nil {
-				return nil, err
-			} else {
-				header = httpHeader
-			}
-		}
-	case "httpupgrade", "xhttp":
-		if s.NetworkSettings.Headers != nil {
-			if httpHeaders, err := s.NetworkSettings.Headers.MarshalJSON(); err != nil {
-				return nil, err
-			} else {
-				b, _ := simplejson.NewJson(httpHeaders)
-				host = b.Get("Host").MustString()
-			}
-		}
-		if s.NetworkSettings.Host != "" {
-			host = s.NetworkSettings.Host
-		}
-	}
+func (c *APIClient) ReportNodeStatus(*api.NodeStatus) error { return nil }
 
-	if s.Tls != 0 {
-		enableTLS = true
-		if s.Tls == 2 {
-			enableREALITY = true
-		}
-	}
-
-	// Create GeneralNodeInfo
-	return &api.NodeInfo{
-		NodeType:          c.NodeType,
-		NodeID:            c.NodeID,
-		Port:              uint32(s.ServerPort),
-		AlterID:           0,
-		TransportProtocol: s.Network,
-		EnableTLS:         enableTLS,
-		Path:              s.NetworkSettings.Path,
-		Host:              host,
-		EnableVless:       c.EnableVless,
-		VlessFlow:         s.VlessFlow,
-		ServiceName:       s.NetworkSettings.ServiceName,
-		Header:            header,
-		EnableREALITY:     enableREALITY,
-		REALITYConfig:     &realityconfig,
-		NameServerConfig:  s.parseDNSConfig(),
-	}, nil
-}
-
-func (s *serverConfig) parseDNSConfig() (nameServerList []*conf.NameServerConfig) {
-	for i := range s.Routes {
-		if s.Routes[i].Action == "dns" {
-			nameServerList = append(nameServerList, &conf.NameServerConfig{
-				Address: &conf.Address{Address: net.ParseAddress(s.Routes[i].ActionValue)},
-				Domains: s.Routes[i].Match,
-			})
-		}
-	}
-
-	return
-}
+func (c *APIClient) ReportIllegal(*[]api.DetectResult) error { return nil }

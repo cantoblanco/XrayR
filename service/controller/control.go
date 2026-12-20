@@ -70,6 +70,9 @@ func (c *Controller) addUsers(users []*protocol.User, tag string) error {
 		return fmt.Errorf("handler %s has not implemented proxy.UserManager", tag)
 	}
 	for _, item := range users {
+		if item == nil {
+			return fmt.Errorf("invalid or unsupported user entry")
+		}
 		mUser, err := item.ToMemoryUser()
 		if err != nil {
 			return err
@@ -123,12 +126,15 @@ func (c *Controller) getTraffic(email string) (up int64, down int64, upCounter s
 	return up, down, upCounter, downCounter
 }
 
-func (c *Controller) resetTraffic(upCounterList *[]stats.Counter, downCounterList *[]stats.Counter) {
-	for _, upCounter := range *upCounterList {
-		upCounter.Set(0)
-	}
-	for _, downCounter := range *downCounterList {
-		downCounter.Set(0)
+type counterSnapshot struct {
+	counter stats.Counter
+	bytes   int64
+}
+
+// Subtract only acknowledged bytes. Writers keep counting while the panel handles the request.
+func acknowledgeTraffic(pending []counterSnapshot) {
+	for _, sample := range pending {
+		sample.counter.Add(-sample.bytes)
 	}
 }
 

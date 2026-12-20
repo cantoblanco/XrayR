@@ -2,27 +2,25 @@ name: Build and Release
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - "**/*.go"
-      - "go.mod"
-      - "go.sum"
-      - ".github/workflows/*.yml"
-  pull_request:
-    types: [ opened, synchronize, reopened ]
-    paths:
-      - "**/*.go"
-      - "go.mod"
-      - "go.sum"
-      - ".github/workflows/*.yml"
   release:
     types: [ published ]
 
+permissions:
+  contents: read
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+      - run: go mod verify && go vet ./... && go test ./...
 
   build:
+    needs: test
     strategy:
       matrix:
         # Include amd64 on all platforms.
@@ -72,7 +70,7 @@ jobs:
             goarch: mips
           # END MIPS
           # BEGIN PPC
-          # - goos: linux # Removed due to the unsupport of shirou/gopsutil 
+          # - goos: linux # Removed due to the unsupport of shirou/gopsutil
           #   goarch: ppc64
           - goos: linux
             goarch: ppc64le
@@ -99,7 +97,7 @@ jobs:
       CGO_ENABLED: 0
     steps:
       - name: Checkout codebase
-        uses: actions/checkout@v3
+        uses: actions/checkout@v6
       - name: Show workflow information
         id: get_filename
         run: |
@@ -109,12 +107,12 @@ jobs:
           echo "ASSET_NAME=$_NAME" >> $GITHUB_ENV
 
       - name: Set up Go
-        uses: actions/setup-go@v3
+        uses: actions/setup-go@v6
         with:
-          go-version: '^1.21'
+          go-version: '1.27.5'
 
       - name: Get project dependencies
-        run: go mod download
+        run: go mod download && go mod verify
 
 
       - name: Build XrayR
@@ -132,56 +130,36 @@ jobs:
           cd ./build_assets || exit 1
           mv XrayR XrayR.exe
 
-      - name: Prepare to release
-        uses: nick-fields/retry@v3
-        with:
-          timeout_minutes: 60
-          retry_wait_seconds: 60
-          max_attempts: 5
-          command: |
-            cp ${GITHUB_WORKSPACE}/README.md ./build_assets/README.md
-            cp ${GITHUB_WORKSPACE}/LICENSE ./build_assets/LICENSE
-            cp ${GITHUB_WORKSPACE}/release/config/dns.json ./build_assets/dns.json
-            cp ${GITHUB_WORKSPACE}/release/config/route.json ./build_assets/route.json
-            cp ${GITHUB_WORKSPACE}/release/config/custom_outbound.json ./build_assets/custom_outbound.json
-            cp ${GITHUB_WORKSPACE}/release/config/custom_inbound.json ./build_assets/custom_inbound.json
-            cp ${GITHUB_WORKSPACE}/release/config/rulelist ./build_assets/rulelist
-            cp ${GITHUB_WORKSPACE}/release/config/config.yml.example ./build_assets/config.yml
-            LIST=('geoip' 'geosite')
-            for i in "${LIST[@]}"
-            do
-              DOWNLOAD_URL="https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/${i}.dat"
-              FILE_NAME="${i}.dat"
-              echo -e "Downloading ${DOWNLOAD_URL}..."
-              curl -L "${DOWNLOAD_URL}" -o ./build_assets/${FILE_NAME}
-            done
-      - name: Create ZIP archive
-        shell: bash
+      - name: Package from checked-in assets
         run: |
-          pushd build_assets || exit 1
-          touch -mt $(date +%Y01010000) *
-          zip -9vr ../XrayR-$ASSET_NAME.zip .
-          popd || exit 1
-          FILE=./XrayR-$ASSET_NAME.zip
-          DGST=$FILE.dgst
-          for METHOD in {"md5","sha1","sha256","sha512"}
-          do
-            openssl dgst -$METHOD $FILE | sed 's/([^)]*)//g' >>$DGST
-          done
-      - name: Change the name
+          set -euo pipefail
+          test -n "$ASSET_NAME" && test "$ASSET_NAME" != null
+          cp README.md LICENSE MAINTENANCE.md release/config/{dns.json,route.json,custom_outbound.json,custom_inbound.json,rulelist,geoip.dat,geosite.dat} build_assets/
+          cp release/config/config.yml.example build_assets/config.yml
+          (cd build_assets; zip -q -X "../XrayR-$ASSET_NAME.zip" ./*)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive-${{ steps.get_filename.outputs.ASSET_NAME }}
+          path: XrayR-*.zip
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: archive-*
+          merge-multiple: true
+      - name: Publish only complete builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          mv build_assets XrayR-$ASSET_NAME
-      - name: Upload files to Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: XrayR-${{ steps.get_filename.outputs.ASSET_NAME }}
-          path: |
-            ./XrayR-${{ steps.get_filename.outputs.ASSET_NAME }}/*
-      - name: Upload binaries to release
-        uses: svenstaro/upload-release-action@v2
-        if: github.event_name == 'release'
-        with:
-          repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: ./XrayR-${{ steps.get_filename.outputs.ASSET_NAME }}.zip*
-          tag: ${{ github.ref }}
-          file_glob: true
+          set -euo pipefail
+          test -s XrayR-linux-64.zip && test -s XrayR-linux-arm64-v8a.zip
+          sha256sum XrayR-*.zip > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" XrayR-*.zip SHA256SUMS

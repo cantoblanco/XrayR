@@ -41,7 +41,7 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 	// SniffingConfig
 	sniffingConfig := &conf.SniffingConfig{
 		Enabled:      true,
-		DestOverride: &conf.StringList{"http", "tls", "quic", "fakedns"},
+		DestOverride: conf.StringList{"http", "tls", "quic", "fakedns"},
 	}
 	if config.DisableSniffing {
 		sniffingConfig.Enabled = false
@@ -119,10 +119,7 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 		}
 
 		proxySetting.NetworkList = &conf.NetworkList{"tcp", "udp"}
-		proxySetting.IVCheck = true
-		if config.DisableIVCheck {
-			proxySetting.IVCheck = false
-		}
+		// Replay protection is managed by Xray-core.
 
 	case "dokodemo-door":
 		protocol = "dokodemo-door"
@@ -195,14 +192,21 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 	// Build TLS and REALITY settings
 	var isREALITY bool
 	if config.DisableLocalREALITYConfig {
+		if nodeInfo.EnableREALITY && nodeInfo.REALITYConfig == nil {
+			return nil, fmt.Errorf("missing panel REALITY settings")
+		}
 		if nodeInfo.REALITYConfig != nil && nodeInfo.EnableREALITY {
 			isREALITY = true
 			streamSetting.Security = "reality"
 
 			r := nodeInfo.REALITYConfig
+			dest, err := json.Marshal(r.Dest)
+			if err != nil {
+				return nil, err
+			}
 			streamSetting.REALITYSettings = &conf.REALITYConfig{
-				Show:         config.REALITYConfigs.Show,
-				Dest:         []byte(`"` + r.Dest + `"`),
+				Show:         config.REALITYConfigs != nil && config.REALITYConfigs.Show,
+				Dest:         dest,
 				Xver:         r.ProxyProtocolVer,
 				ServerNames:  r.ServerNames,
 				PrivateKey:   r.PrivateKey,
@@ -219,25 +223,33 @@ func InboundBuilder(config *Config, nodeInfo *api.NodeInfo, tag string) (*core.I
 			return nil, fmt.Errorf("marshal dest %s config fialed: %s", dest, err)
 		}
 		streamSetting.Security = "reality"
-		var private_key string
-		if nodeInfo.REALITYConfig != nil {
-			private_key = nodeInfo.REALITYConfig.PrivateKey
-		} else {
-			private_key = config.REALITYConfigs.PrivateKey
+		privateKey := config.REALITYConfigs.PrivateKey
+		ids := append([]string(nil), config.REALITYConfigs.ShortIds...)
+		if r := nodeInfo.REALITYConfig; r != nil {
+			if r.PrivateKey != "" {
+				privateKey = r.PrivateKey
+			}
+			ids = append(ids, r.ShortIds...)
 		}
 		streamSetting.REALITYSettings = &conf.REALITYConfig{
 			Show:         config.REALITYConfigs.Show,
 			Dest:         dest,
 			Xver:         config.REALITYConfigs.ProxyProtocolVer,
 			ServerNames:  config.REALITYConfigs.ServerNames,
-			PrivateKey:   private_key,
+			PrivateKey:   privateKey,
 			MinClientVer: config.REALITYConfigs.MinClientVer,
 			MaxClientVer: config.REALITYConfigs.MaxClientVer,
 			MaxTimeDiff:  config.REALITYConfigs.MaxTimeDiff,
-			ShortIds:     append(config.REALITYConfigs.ShortIds, nodeInfo.REALITYConfig.ShortIds...),
+			ShortIds:     ids,
 		}
 	}
 
+	if !isREALITY && (nodeInfo.EnableREALITY || (config.EnableREALITY && !config.DisableLocalREALITYConfig)) {
+		return nil, fmt.Errorf("REALITY requested without applicable settings")
+	}
+	if !isREALITY && nodeInfo.EnableTLS && config.CertConfig == nil {
+		return nil, fmt.Errorf("missing TLS certificate settings")
+	}
 	if !isREALITY && nodeInfo.EnableTLS && config.CertConfig.CertMode != "none" {
 		streamSetting.Security = "tls"
 		certFile, keyFile, err := getCertFile(config.CertConfig)

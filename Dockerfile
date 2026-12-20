@@ -1,5 +1,5 @@
 # Build go
-FROM golang:1.23.1-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 WORKDIR /app
 COPY . .
 ENV CGO_ENABLED=0
@@ -12,8 +12,8 @@ FROM alpine:latest
 RUN apk --update --no-cache add curl tzdata ca-certificates \
     && cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
     && mkdir /etc/XrayR/ \
-    && curl -L "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geoip.dat" -o /etc/XrayR/geoip.dat \
-    && curl -L "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geosite.dat" -o /etc/XrayR/geosite.dat
+    && curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geoip.dat" -o /etc/XrayR/geoip.dat \
+    && curl -fsSL "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/geosite.dat" -o /etc/XrayR/geosite.dat
 
 COPY --from=builder /app/XrayR /usr/local/bin
 

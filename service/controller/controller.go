@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -30,6 +31,7 @@ type LimitInfo struct {
 }
 
 type Controller struct {
+	monitorMu    sync.Mutex
 	server       *core.Instance
 	config       *Config
 	clientInfo   api.ClientInfo
@@ -85,8 +87,8 @@ func (c *Controller) Start() error {
 	if err != nil {
 		return err
 	}
-	if newNodeInfo.Port == 0 {
-		return errors.New("server port must > 0")
+	if newNodeInfo == nil || newNodeInfo.Port == 0 || newNodeInfo.Port > 65535 {
+		return errors.New("invalid server port")
 	}
 	c.nodeInfo = newNodeInfo
 	c.Tag = c.buildNodeTag()
@@ -120,7 +122,7 @@ func (c *Controller) Start() error {
 	if v2b, ok := c.apiClient.(*newV2board.APIClient); ok {
 		if v, ok := c.dispatcher.Limiter.InboundInfo.Load(c.Tag); ok {
 			inboundinfo := v.(*limiter.InboundInfo)
-			inboundinfo.AliveList = v2b.AliveMap.Alive
+			inboundinfo.SetAliveList(v2b.AliveMap.Alive)
 		}
 	}
 
@@ -193,6 +195,9 @@ func (c *Controller) Close() error {
 }
 
 func (c *Controller) nodeInfoMonitor() (err error) {
+	c.monitorMu.Lock()
+	defer c.monitorMu.Unlock()
+
 	// delay to start
 	if time.Since(c.startAt) < time.Duration(c.config.UpdatePeriodic)*time.Second {
 		return nil
@@ -210,8 +215,9 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 			return nil
 		}
 	}
-	if newNodeInfo.Port == 0 {
-		return errors.New("server port must > 0")
+	if newNodeInfo == nil || newNodeInfo.Port == 0 || newNodeInfo.Port > 65535 {
+		c.logger.Warn("Ignoring invalid node settings; will retry")
+		return nil
 	}
 
 	// Update User
@@ -222,7 +228,7 @@ func (c *Controller) nodeInfoMonitor() (err error) {
 	if v2b, ok := c.apiClient.(*newV2board.APIClient); ok {
 		if v, ok := c.dispatcher.Limiter.InboundInfo.Load(c.Tag); ok {
 			inboundinfo := v.(*limiter.InboundInfo)
-			inboundinfo.AliveList = v2b.AliveMap.Alive
+			inboundinfo.SetAliveList(v2b.AliveMap.Alive)
 		}
 	}
 	if err != nil {
@@ -448,40 +454,22 @@ func (c *Controller) addNewUser(userInfo *[]api.UserInfo, nodeInfo *api.NodeInfo
 }
 
 func compareUserList(old, new *[]api.UserInfo) (deleted, added []api.UserInfo) {
-	mSrc := make(map[api.UserInfo]byte) // 鎸夋簮鏁扮粍寤虹储寮?
-	mAll := make(map[api.UserInfo]byte) // 婧?鐩墍鏈夊厓绱犲缓绱㈠紩
-
-	var set []api.UserInfo // 浜ら泦
-
-	// 1.婧愭暟缁勫缓绔媘ap
-	for _, v := range *old {
-		mSrc[v] = 0
-		mAll[v] = 0
+	before, after := make(map[api.UserInfo]bool, len(*old)), make(map[api.UserInfo]bool, len(*new))
+	for _, u := range *old {
+		before[u] = true
 	}
-	// 2.鐩暟缁勪腑锛屽瓨涓嶈繘鍘伙紝鍗抽噸澶嶅厓绱狅紝鎵€鏈夊瓨涓嶈繘鍘荤殑闆嗗悎灏辨槸骞堕泦
-	for _, v := range *new {
-		l := len(mAll)
-		mAll[v] = 1
-		if l != len(mAll) { // 闀垮害鍙樺寲锛屽嵆鍙互瀛?
-			l = len(mAll)
-		} else { // 瀛樹笉浜嗭紝杩涘苟闆?
-			set = append(set, v)
+	for _, u := range *new {
+		if !before[u] && !after[u] {
+			added = append(added, u)
+		}
+		after[u] = true
+	}
+	for _, u := range *old {
+		if !after[u] && before[u] {
+			deleted = append(deleted, u)
+			delete(before, u)
 		}
 	}
-	// 3.閬嶅巻浜ら泦锛屽湪骞堕泦涓壘锛屾壘鍒板氨浠庡苟闆嗕腑鍒狅紝鍒犲畬鍚庡氨鏄ˉ闆嗭紙鍗冲苟-浜?鎵€鏈夊彉鍖栫殑鍏冪礌锛?
-	for _, v := range set {
-		delete(mAll, v)
-	}
-	// 4.姝ゆ椂锛宮all鏄ˉ闆嗭紝鎵€鏈夊厓绱犲幓婧愪腑鎵撅紝鎵惧埌灏辨槸鍒犻櫎鐨勶紝鎵句笉鍒扮殑蹇呭畾鑳藉湪鐩暟缁勪腑鎵惧埌锛屽嵆鏂板姞鐨?
-	for v := range mAll {
-		_, exist := mSrc[v]
-		if exist {
-			deleted = append(deleted, v)
-		} else {
-			added = append(added, v)
-		}
-	}
-
 	return deleted, added
 }
 
@@ -497,6 +485,9 @@ func limitUser(c *Controller, user api.UserInfo, silentUsers *[]api.UserInfo) {
 }
 
 func (c *Controller) userInfoMonitor() (err error) {
+	c.monitorMu.Lock()
+	defer c.monitorMu.Unlock()
+
 	// delay to start
 	if time.Since(c.startAt) < time.Duration(c.config.UpdatePeriodic)*time.Second {
 		return nil
@@ -540,8 +531,7 @@ func (c *Controller) userInfoMonitor() (err error) {
 
 	// Get User traffic
 	var userTraffic []api.UserTraffic
-	var upCounterList []stats.Counter
-	var downCounterList []stats.Counter
+	var pending []counterSnapshot
 	AutoSpeedLimit := int64(c.config.AutoSpeedLimitConfig.Limit)
 	UpdatePeriodic := int64(c.config.UpdatePeriodic)
 	limitedUsers := make([]api.UserInfo, 0)
@@ -573,10 +563,10 @@ func (c *Controller) userInfoMonitor() (err error) {
 				Download: down})
 
 			if upCounter != nil {
-				upCounterList = append(upCounterList, upCounter)
+				pending = append(pending, counterSnapshot{upCounter, up})
 			}
 			if downCounter != nil {
-				downCounterList = append(downCounterList, downCounter)
+				pending = append(pending, counterSnapshot{downCounter, down})
 			}
 		} else {
 			delete(c.warnedUsers, user)
@@ -597,7 +587,7 @@ func (c *Controller) userInfoMonitor() (err error) {
 		if err != nil {
 			c.logger.Print(err)
 		} else {
-			c.resetTraffic(&upCounterList, &downCounterList)
+			acknowledgeTraffic(pending)
 		}
 	}
 
@@ -651,6 +641,9 @@ func (c *Controller) buildNodeTag() string {
 
 // Check Cert
 func (c *Controller) certMonitor() error {
+	c.monitorMu.Lock()
+	defer c.monitorMu.Unlock()
+
 	if c.nodeInfo.EnableTLS && !c.config.EnableREALITY {
 		switch c.config.CertConfig.CertMode {
 		case "dns", "http", "tls":

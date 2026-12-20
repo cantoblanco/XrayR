@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cantoblanco/wyx2685-XrayR/api"
 	"github.com/eko/gocache/lib/v4/cache"
 	"github.com/eko/gocache/lib/v4/marshaler"
 	"github.com/eko/gocache/lib/v4/store"
@@ -17,7 +18,6 @@ import (
 	goCache "github.com/patrickmn/go-cache"
 	"github.com/redis/go-redis/v9"
 	log "github.com/sirupsen/logrus"
-	"github.com/cantoblanco/wyx2685-XrayR/api"
 	"golang.org/x/time/rate"
 )
 
@@ -37,8 +37,24 @@ type InboundInfo struct {
 		config         *GlobalDeviceLimitConfig
 		globalOnlineIP *marshaler.Marshaler
 	}
-	AliveList     map[int]int // Key: Uid, value: alive_ip
+	aliveMu       sync.RWMutex
+	aliveList     map[int]int // Key: Uid, value: alive_ip
 	OldUserOnline *sync.Map   // Key: Ip, value: Uid
+}
+
+func (i *InboundInfo) SetAliveList(src map[int]int) {
+	snapshot := make(map[int]int, len(src))
+	for id, n := range src {
+		snapshot[id] = n
+	}
+	i.aliveMu.Lock()
+	i.aliveList = snapshot
+	i.aliveMu.Unlock()
+}
+func (i *InboundInfo) aliveCount(uid int) int {
+	i.aliveMu.RLock()
+	defer i.aliveMu.RUnlock()
+	return i.aliveList[uid]
 }
 
 type Limiter struct {
@@ -185,7 +201,7 @@ func (l *Limiter) GetUserBucket(tag string, email string, ip string, isSourceTCP
 		if isSourceTCP {
 			ipMap := new(sync.Map)
 			ipMap.Store(ip, uid)
-			aliveIp := inboundInfo.AliveList[uid]
+			aliveIp := inboundInfo.aliveCount(uid)
 			// If any device is online
 			if v, ok := inboundInfo.UserOnlineIP.LoadOrStore(email, ipMap); ok {
 				ipMap := v.(*sync.Map)
