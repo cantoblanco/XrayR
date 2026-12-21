@@ -1,5 +1,6 @@
-# 0.10.0 — migration and rollback
+# 0.10.1 — migration and rollback
 
+- Patch from v0.10.0: no configuration or panel migration. Protocol detection uses one 200 ms budget, keeps a matched parser while waiting for fragments, and replays buffered bytes before reporting terminal read errors. A sniff timeout does not terminate the data stream.
 - Go 1.27.5, Xray-core [v26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) pinned to 676eaf66f8f0. Check the actual module revision with `XrayR version`.
 - Targets **NewV2board / UniProxy v1**, not the v2node API. Send a panel origin over HTTPS. Keep existing protected configuration; the shipped template is deliberately incomplete. Do not copy real keys into Git or error reports.
 - Static preflight: `./XrayR check -c /etc/XrayR/config.yml`. Checks the node list and basic API settings only. It does not open ports, validate certificates, read remote users, or verify routes. Run this with the executable, not the management wrapper.

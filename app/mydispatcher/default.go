@@ -35,51 +35,70 @@ var errSniffingTimeout = newError("timeout on sniffing")
 
 type cachedReader struct {
 	sync.Mutex
-	reader buf.TimeoutReader
-	cache  buf.MultiBuffer
+	reader     buf.TimeoutReader
+	cache      buf.MultiBuffer
+	pendingErr error
 }
 
-func (r *cachedReader) Cache(b *buf.Buffer) {
-	mb, _ := r.reader.ReadMultiBufferTimeout(time.Millisecond * 100)
+func cacheReader(reader buf.Reader) *cachedReader {
+	// WrapLink supplies a TimeoutReader today. Keep the same contract even
+	// when a custom inbound supplies a reader without a native deadline.
+	tr, ok := reader.(buf.TimeoutReader)
+	if !ok {
+		tr = &buf.TimeoutWrapperReader{Reader: reader}
+	}
+	return &cachedReader{reader: tr}
+}
+
+func (r *cachedReader) Cache(b *buf.Buffer, timeout time.Duration) error {
+	mb, err := r.reader.ReadMultiBufferTimeout(timeout)
 	r.Lock()
+	defer r.Unlock()
 	if !mb.IsEmpty() {
 		r.cache, _ = buf.MergeMulti(r.cache, mb)
+	} else {
+		buf.ReleaseMulti(mb)
+	}
+	// A read may return bytes and EOF together. Forward the prefix once
+	// before surfacing a terminal error. A probe timeout is not terminal:
+	// the core wrapper may still have a read in flight.
+	if err != nil {
+		if err != buf.ErrReadTimeout {
+			r.pendingErr = err
+		}
+		return err
 	}
 	b.Clear()
 	rawBytes := b.Extend(min(r.cache.Len(), b.Cap()))
 	n := r.cache.Copy(rawBytes)
 	b.Resize(0, int32(n))
-	r.Unlock()
-}
-
-func (r *cachedReader) readInternal() buf.MultiBuffer {
-	r.Lock()
-	defer r.Unlock()
-
-	if r.cache != nil && !r.cache.IsEmpty() {
-		mb := r.cache
-		r.cache = nil
-		return mb
-	}
-
 	return nil
 }
 
-func (r *cachedReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
-	mb := r.readInternal()
-	if mb != nil {
+func (r *cachedReader) readInternal() (buf.MultiBuffer, error) {
+	r.Lock()
+	defer r.Unlock()
+	if r.cache != nil {
+		mb := r.cache
+		r.cache = nil
 		return mb, nil
 	}
+	err := r.pendingErr
+	r.pendingErr = nil
+	return nil, err
+}
 
+func (r *cachedReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	if mb, err := r.readInternal(); mb != nil || err != nil {
+		return mb, err
+	}
 	return r.reader.ReadMultiBuffer()
 }
 
 func (r *cachedReader) ReadMultiBufferTimeout(timeout time.Duration) (buf.MultiBuffer, error) {
-	mb := r.readInternal()
-	if mb != nil {
-		return mb, nil
+	if mb, err := r.readInternal(); mb != nil || err != nil {
+		return mb, err
 	}
-
 	return r.reader.ReadMultiBufferTimeout(timeout)
 }
 
@@ -264,9 +283,7 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
 		go d.routedDispatch(ctx, outbound, destination)
 	} else {
 		go func() {
-			cReader := &cachedReader{
-				reader: outbound.Reader.(*pipe.Reader),
-			}
+			cReader := cacheReader(outbound.Reader)
 			outbound.Reader = cReader
 			result, err := sniffer(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network)
 			if err == nil {
@@ -342,9 +359,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 		d.routedDispatch(ctx, outbound, destination)
 	} else {
 
-		cReader := &cachedReader{
-			reader: outbound.Reader.(buf.TimeoutReader),
-		}
+		cReader := cacheReader(outbound.Reader)
 		outbound.Reader = cReader
 		result, err := sniffer(ctx, cReader, sniffingRequest.MetadataOnly, destination.Network)
 		if err == nil {
@@ -376,7 +391,7 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
 }
 
 func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, network net.Network) (SniffResult, error) {
-	payload := buf.New()
+	payload := buf.NewWithSize(32767)
 	defer payload.Release()
 
 	sniffer := NewSniffer(ctx)
@@ -388,27 +403,45 @@ func sniffer(ctx context.Context, cReader *cachedReader, metadataOnly bool, netw
 	}
 
 	contentResult, contentErr := func() (SniffResult, error) {
-		totalAttempt := 0
+		// One deadline for the entire classification, not a fresh timeout
+		// per fragment. Do not spend the unknown-protocol budget on a match.
+		deadline := time.Now().Add(200 * time.Millisecond)
+		if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+			deadline = limit
+		}
+		unknown := 0
 		for {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			default:
-				totalAttempt++
-				if totalAttempt > 2 {
-					return nil, errSniffingTimeout
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return nil, errSniffingTimeout
+			}
+			if err := cReader.Cache(payload, remaining); err != nil {
+				return nil, err
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if payload.IsEmpty() {
+				unknown++
+			} else {
+				result, err := sniffer.Sniff(ctx, payload.Bytes(), network)
+				switch err {
+				case common.ErrNoClue:
+					unknown++
+				case protocol.ErrProtoNeedMoreData:
+					// The selected protocol needs another fragment.
+				default:
+					return result, err
 				}
-
-				cReader.Cache(payload)
-				if !payload.IsEmpty() {
-					result, err := sniffer.Sniff(ctx, payload.Bytes(), network)
-					if err != common.ErrNoClue {
-						return result, err
-					}
-				}
-				if payload.IsFull() {
-					return nil, errUnknownContent
-				}
+			}
+			if payload.IsFull() {
+				return nil, errUnknownContent
+			}
+			if unknown >= 2 {
+				return nil, errSniffingTimeout
 			}
 		}
 	}()
